@@ -212,18 +212,24 @@ class GFlowMethod(FlowRecMethod):
         self,
         cfg: GFlowConfig | None = None,
         *,
-        candidate_sampler: CandidateSampler,
+        candidate_sampler: CandidateSampler | None,
         sft_method: SFTMethod,
+        tb_inputs: Any = None,
     ) -> None:
         super().__init__()
         self.cfg = cfg or GFlowConfig()
-        if not self.cfg.reward_cache_path:
+        if tb_inputs is None and not self.cfg.reward_cache_path:
             raise ValueError("GFlow training requires reward_cache_path.")
+        if tb_inputs is None and candidate_sampler is None:
+            raise ValueError("Cached GFlow training requires candidate_sampler.")
+        if tb_inputs is not None and self.cfg.objective != "tb":
+            raise ValueError("Custom trajectory inputs currently support only trajectory balance.")
         self._reward_cache: _PrecomputedRewardCache | None = None
         self._exact_flow_index: CatalogPrefixFlowIndex | None = None
 
         self.candidate_sampler = candidate_sampler
         self.sft_method = sft_method
+        self.tb_inputs = tb_inputs
 
     def compute_loss(
         self,
@@ -233,8 +239,14 @@ class GFlowMethod(FlowRecMethod):
         stage: str = "train",
         step: int | None = None,
     ) -> MethodOutput:
-        sft_out = self.sft_method.compute_loss(model, batch, stage=stage, step=step)
-        candidate_scoring_batch = self._candidate_scoring_batch(batch, sft_out.model_output)
+        if self.tb_inputs is not None and self.cfg.sft_weight == 0:
+            sft_out = MethodOutput(loss=batch["target_item_ids"].new_zeros((), dtype=torch.float32))
+        else:
+            sft_out = self.sft_method.compute_loss(model, batch, stage=stage, step=step)
+        candidate_scoring_batch = (
+            batch if self.tb_inputs is not None
+            else self._candidate_scoring_batch(batch, sft_out.model_output)
+        )
 
         zero = sft_out.loss.new_zeros(())
         gflow_loss = zero
@@ -253,19 +265,29 @@ class GFlowMethod(FlowRecMethod):
                 rewards,
                 log_z,
                 cache_tb_metrics,
-            ) = self._precomputed_reward_cache_tb_inputs(model, batch, step=step)
+            ) = (
+                self.tb_inputs(model, batch)
+                if self.tb_inputs is not None
+                else self._precomputed_reward_cache_tb_inputs(model, batch, step=step)
+            )
             if self.cfg.tb_loss_weighting == "reward":
                 candidate_weights = rewards
 
             if self.cfg.objective == "tb":
-                item_scorer = getattr(model, "score_items_valid_actions", None)
-                if not callable(item_scorer):
-                    item_scorer = model.score_items
-                sequence_logprobs = item_scorer(
-                    candidate_scoring_batch,
-                    candidate_token_ids=trajectories.candidate_token_ids,
-                    candidate_token_mask=trajectories.candidate_token_mask,
-                )
+                if self.tb_inputs is not None:
+                    sequence_logprobs = model.score_items_valid_actions(
+                        candidate_scoring_batch,
+                        candidate_item_ids=trajectories.extra["candidate_item_ids"],
+                    )
+                else:
+                    item_scorer = getattr(model, "score_items_valid_actions", None)
+                    if not callable(item_scorer):
+                        item_scorer = model.score_items
+                    sequence_logprobs = item_scorer(
+                        candidate_scoring_batch,
+                        candidate_token_ids=trajectories.candidate_token_ids,
+                        candidate_token_mask=trajectories.candidate_token_mask,
+                    )
                 gflow_loss, gflow_metrics = trajectory_balance_loss(
                     sequence_logprobs=sequence_logprobs,
                     rewards=rewards,

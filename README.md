@@ -5,8 +5,9 @@
 # FlowRec
 
 FlowRec is a research library for sequential recommendation. It provides
-generative models that predict semantic item IDs, item-based recommendation
-baselines, training objectives, reward functions, and a shared training loop.
+generative models that predict semantic item IDs or catalog titles,
+item-based recommendation baselines, training objectives, reward functions,
+and a shared training loop.
 
 ## What is included
 
@@ -24,8 +25,9 @@ baselines, training objectives, reward functions, and a shared training loop.
 - **Training and evaluation:** a reusable PyTorch trainer, checkpointing,
   logging, and ranking metrics such as Recall, NDCG and coverage.
 
-Model capabilities differ: TIGER and GPT-2 generate semantic-ID sequences,
-while item-based models operate on item IDs.
+TIGER and GPT-2 generate semantic-ID sequences. The text runner uses Qwen to
+generate catalog titles, with SFT, trajectory balance, and joint training.
+See the [text recommendation run guide](docs/text-recommendation-run.md).
 
 ## Installation
 

@@ -1,0 +1,48 @@
+data:
+  reviews_path: ../data/raw/Movies_and_TV.jsonl.gz
+  metadata_path: ../data/raw/meta_Movies_and_TV.jsonl.gz
+  item_key: parent_asin
+  metadata_item_key: parent_asin
+  split_strategy: global_time
+  global_val_ratio: 0.1
+  global_test_ratio: 0.1
+  global_eval_target_mode: last_per_user
+  filter_cold_items_after_split: true
+  min_user_interactions: 5
+  min_item_interactions: 5
+  max_history_len: 20
+  batch_size: 2
+  eval_batch_size: 2
+  num_workers: 2
+  seed: 42
+
+model:
+  pretrained: Qwen/Qwen2.5-1.5B-Instruct
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+  max_context_tokens: 384
+  max_title_tokens: 96
+  gradient_checkpointing: true
+
+optimizer:
+  lr: 0.00002
+
+training:
+  max_epochs: 1
+  gradient_accumulation_steps: 4
+  use_amp: true
+  amp_dtype: bfloat16
+
+gflow:
+  weight: 1.0
+  num_samples: 4
+  sampler: random
+  include_target: true
+
+reward:
+  name: popularity
+
+evaluation:
+  ks: [5, 10]
+  beam_width: 16
+  score_chunk_size: 8
+  distribution_batches: 0

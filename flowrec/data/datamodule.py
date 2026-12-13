@@ -6,7 +6,7 @@ import logging
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import pandas as pd
 import torch
@@ -183,8 +183,13 @@ class AmazonReviewDataModule:
     dictionary batch schema.
     """
 
-    def __init__(self, cfg: AmazonReviewDataConfig) -> None:
+    def __init__(
+        self, cfg: AmazonReviewDataConfig, *, allowed_raw_item_ids: set[str] | None = None,
+        prefix_collator_factory: Callable[[SequenceBatchCollator], Callable] | None = None,
+    ) -> None:
         self.cfg = cfg
+        self.allowed_raw_item_ids = None if allowed_raw_item_ids is None else frozenset(allowed_raw_item_ids)
+        self.prefix_collator_factory = prefix_collator_factory
         self.reviews_path = Path(cfg.reviews_path)
         self.metadata_path = Path(cfg.metadata_path) if cfg.metadata_path else None
         self.semantic_id_path = Path(cfg.semantic_id_path) if cfg.semantic_id_path else None
@@ -266,6 +271,9 @@ class AmazonReviewDataModule:
                 "semantic_ids": self._source_signature(self.semantic_id_path),
             },
         }
+        if self.allowed_raw_item_ids is not None:
+            eligible = json.dumps(sorted(self.allowed_raw_item_ids), separators=(",", ":"))
+            payload["allowed_raw_item_ids_sha256"] = hashlib.sha256(eligible.encode("utf-8")).hexdigest()
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:20]
 
@@ -389,6 +397,10 @@ class AmazonReviewDataModule:
                 self._metadata_by_item = metadata_frame_to_dict(self.metadata)
             if self.cfg.filter_reviews_to_metadata:
                 allowed_items = set(self.metadata["raw_item_id"].astype(str))
+
+        if self.allowed_raw_item_ids is not None:
+            eligible = set(self.allowed_raw_item_ids)
+            allowed_items = eligible if allowed_items is None else allowed_items & eligible
 
         interactions = load_interactions_frame(
             self.reviews_path,
@@ -590,6 +602,8 @@ class AmazonReviewDataModule:
 
     def _loader_parts(self, dataset: SequenceDataset, collator: Any) -> tuple[Any, Any]:
         """Swap in the vectorized dataset/collator pair when applicable."""
+        if isinstance(collator, SequenceBatchCollator) and self.prefix_collator_factory is not None:
+            return dataset, self.prefix_collator_factory(collator)
         parts = maybe_tensorized_parts(
             dataset,
             collator,
