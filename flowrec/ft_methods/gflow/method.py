@@ -222,8 +222,8 @@ class GFlowMethod(FlowRecMethod):
             raise ValueError("GFlow training requires reward_cache_path.")
         if tb_inputs is None and candidate_sampler is None:
             raise ValueError("Cached GFlow training requires candidate_sampler.")
-        if tb_inputs is not None and self.cfg.objective != "tb":
-            raise ValueError("Custom trajectory inputs currently support only trajectory balance.")
+        if tb_inputs is not None and self.cfg.objective not in {"tb", "subtb"}:
+            raise ValueError("Custom trajectory inputs support TB and SubTB.")
         self._reward_cache: _PrecomputedRewardCache | None = None
         self._exact_flow_index: CatalogPrefixFlowIndex | None = None
 
@@ -341,6 +341,7 @@ class GFlowMethod(FlowRecMethod):
                     candidate_weights=candidate_weights,
                     subtb_lambda=self.cfg.subtb_lambda,
                     max_subtrajectory_length=self.cfg.subtb_max_length,
+                    reduction=self.cfg.subtb_reduction,
                 )
                 gflow_metrics.update(cache_tb_metrics)
             elif self.cfg.objective in {"prefix_ce", "q_distill"}:
@@ -548,6 +549,12 @@ class GFlowMethod(FlowRecMethod):
             raise ValueError(
                 "rewards must have shape [B, N]. "
                 f"Got {tuple(rewards.shape)} for candidates {tuple(candidate_tokens.shape)}."
+            )
+        if self.tb_inputs is not None:
+            item_ids = trajectories.extra["candidate_item_ids"]
+            return (
+                model.score_item_tokens_valid_actions(batch, candidate_item_ids=item_ids),
+                self.tb_inputs.prefix_log_flows(model, batch, item_ids),
             )
         full_rewards = trajectories.extra.get("cache_full_rewards")
         if not torch.is_tensor(full_rewards):

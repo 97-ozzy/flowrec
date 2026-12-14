@@ -26,7 +26,8 @@ and a shared training loop.
   logging, and ranking metrics such as Recall, NDCG and coverage.
 
 TIGER and GPT-2 generate semantic-ID sequences. The text runner uses Qwen to
-generate catalog titles, with SFT, trajectory balance, and joint training.
+generate catalog titles, with SFT, trajectory balance, subtrajectory balance,
+and joint training.
 See the [text recommendation run guide](docs/text-recommendation-run.md).
 
 ## Installation

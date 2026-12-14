@@ -30,7 +30,27 @@ python scripts/run_text_rec.py --config configs/text_movies_tv.yaml --mode eval 
   --checkpoint runs/movies-joint/best.pt --split test --output runs/movies-eval --device cuda
 ```
 
-Режим `gflow` инициализирует веса из SFT и оптимизирует только TB. `joint` стартует от указанной базовой модели с `CE + gflow.weight × TB`. `gflow.sampler: random` отбирает объекты по всему каталогу, `policy` запускает пакетный ancestral sampling с KV cache. Режим `eval` принимает checkpoint любого из трёх режимов. Для продолжения с новой эпохи используйте `--resume` с `last.pt` или `epoch_N.pt`, увеличенным бюджетом обучения и новым каталогом результатов. Позиция внутри эпохи и состояние генераторов случайных чисел не восстанавливаются.
+Режим `gflow` инициализирует веса из SFT и оптимизирует выбранную GFlowNet-цель. `joint` стартует от указанной базовой модели с `CE + gflow.weight × L_GFlowNet`. Для текстового каталога доступны `gflow.objective: tb` (по умолчанию) и `subtb`. `gflow.sampler: random` отбирает объекты по всему каталогу, `policy` запускает пакетный ancestral sampling с KV cache. Режим `eval` принимает checkpoint любого из трёх режимов. Для продолжения с новой эпохи используйте `--resume` с `last.pt` или `epoch_N.pt`, увеличенным бюджетом обучения и новым каталогом результатов. Позиция внутри эпохи и состояние генераторов случайных чисел не восстанавливаются.
+
+## Совместное обучение SFT + SubTB
+
+[Пример Qwen SFT + SubTB](../examples/qwen_sft_subtb_example.ipynb) собирает пайплайн через Python API. В нём `GFN_WEIGHT = 0.005` задаёт коэффициент SubTB в общей цели, а `SUBTB_LENGTH_WEIGHT = 1.0` даёт равный вес каждому участку. Кандидаты генерируются текущей моделью. SubTB суммирует квадраты ошибок баланса по всем непрерывным участкам названия до EOS. Потоки вычисляются из train-популярности по дереву каталога, как в варианте `log R_p` из статьи. [Flower, §3.3–3.4](https://arxiv.org/html/2503.07377v3#S3.SS4)
+
+Для запуска того же метода через CLI выберите `--mode joint` и укажите параметры ниже в YAML. При `subtb_reduction: sum` вклад SubTB зависит от количества траекторий и их длины, поэтому сравнивайте значения веса на одинаковых настройках батча и сэмплирования.
+
+```yaml
+gflow:
+  objective: subtb
+  weight: 0.005
+  subtb_lambda: 1.0
+  subtb_reduction: sum
+  subtb_max_length: null
+  sampler: policy
+  num_samples: 1
+  include_target: false
+reward:
+  name: popularity
+```
 
 ## Готовые SASRec scores
 

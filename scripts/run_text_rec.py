@@ -187,8 +187,12 @@ def main(argv=None):
             weight = float(gflow.pop("weight", 1.0))
             if not np.isfinite(weight) or weight <= 0:
                 raise ValueError("gflow.weight must be finite and positive")
+            loss_options = {
+                key: gflow.pop(key) for key in ("objective", "subtb_lambda", "subtb_max_length", "subtb_reduction")
+                if key in gflow
+            }
             method = GFlowMethod(
-                GFlowConfig(sft_weight=float(args.mode == "joint"), gflow_weight=weight),
+                GFlowConfig(sft_weight=float(args.mode == "joint"), gflow_weight=weight, **loss_options),
                 candidate_sampler=None, sft_method=sft, tb_inputs=TextTrajectoryInputs(reward, **gflow),
             )
         experiment = TextExperimentMethod(method, evaluation)

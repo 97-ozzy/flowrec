@@ -6,6 +6,7 @@ from typing import Literal
 import torch
 
 from flowrec.data.text_batches import pad_tokens
+from flowrec.ft_methods.gflow.config import GFLOW_REWARD_EPSILON
 from flowrec.models.base import Batch
 from flowrec.models.text_causal import TextCausalRecModel
 from flowrec.rewards.text import CatalogReward
@@ -45,3 +46,10 @@ class TextTrajectoryInputs:
         )
         rewards, reward_sum = self.reward.select(batch, items)
         return trajectories, rewards, reward_sum.log(), {}
+
+    def prefix_log_flows(
+        self, model: TextCausalRecModel, batch: Batch, candidate_item_ids: torch.Tensor,
+    ) -> torch.Tensor:
+        return model.trie.prefix_log_flows(
+            candidate_item_ids, self.reward.catalog_rewards(batch), reward_epsilon=GFLOW_REWARD_EPSILON,
+        )

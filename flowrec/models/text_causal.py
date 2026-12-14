@@ -62,6 +62,12 @@ class TextCausalRecModel(FlowRecModel):
     def score_items_valid_actions(
         self, batch: Batch, *, candidate_item_ids: torch.Tensor,
     ) -> torch.Tensor:
+        return self.score_item_tokens_valid_actions(batch, candidate_item_ids=candidate_item_ids).sum(dim=-1)
+
+    def score_item_tokens_valid_actions(
+        self, batch: Batch, *, candidate_item_ids: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return per-action trie log-probabilities through EOS with zero padding."""
         if candidate_item_ids.ndim != 2 or not candidate_item_ids.numel():
             raise ValueError("Expected nonempty candidate_item_ids [B, N]")
         item_ids = candidate_item_ids.detach().cpu().reshape(-1).tolist()
@@ -88,9 +94,9 @@ class TextCausalRecModel(FlowRecModel):
             [start + action for start, action in zip(offsets[:-1], selected, strict=True)],
             device=prompt.device,
         )
-        return edge_logprobs.new_zeros(len(item_ids)).scatter_add(
-            0, log_rows // width, edge_logprobs[chosen],
-        ).reshape(candidate_item_ids.shape)
+        return edge_logprobs.new_zeros(len(item_ids) * width).scatter(
+            0, log_rows, edge_logprobs[chosen],
+        ).reshape(*candidate_item_ids.shape, width)
 
     @torch.no_grad()
     def catalog_logprobs(self, batch: Batch, *, chunk_size: int = 32) -> torch.Tensor:

@@ -29,6 +29,7 @@ class GFlowConfig:
     tb_loss_weighting: TBLossWeighting = "uniform"
     subtb_lambda: float = 1.0
     subtb_max_length: int | None = None
+    subtb_reduction: Literal["mean", "sum"] = "mean"
 
     candidate_sampler: CandidateSamplerName = "random"
     num_negative_samples: int = 1
@@ -65,6 +66,7 @@ class GFlowConfig:
             "tb_loss_weighting": self.tb_loss_weighting,
             "subtb_lambda": self.subtb_lambda,
             "subtb_max_length": self.subtb_max_length,
+            "subtb_reduction": self.subtb_reduction,
             "candidate_sampler": self.candidate_sampler,
             "num_negative_samples": self.num_negative_samples,
             "num_random_negatives": self.num_random_negatives,

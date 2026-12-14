@@ -14,6 +14,7 @@ from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM,
 
 from flowrec.data.text_batches import pad_tokens
 from flowrec.ft_methods.gflow.config import GFlowConfig
+from flowrec.ft_methods.gflow.losses.subtrajectory_balance import subtrajectory_balance_loss
 from flowrec.ft_methods.gflow.losses.trajectory_balance import trajectory_balance_loss
 from flowrec.ft_methods.gflow.method import GFlowMethod
 from flowrec.ft_methods.sft.config import SFTConfig
@@ -118,11 +119,40 @@ def test_distribution_fit_and_pure_gflow_skips_sft(text_model):
     assert any(grad.abs().sum() > 0 for grad in grads)
 
 
-def test_joint_loss_backpropagates_both_objectives(text_model):
+def test_text_subtb_uses_subtree_rewards_and_all_valid_segments(text_model):
+    items = torch.tensor([[1, 2], [3, 1]])
+    catalog_rewards = torch.tensor([[1., 2., 7.], [8., 1., 1.]])
+    flows = text_model.trie.prefix_log_flows(items, catalog_rewards, reward_epsilon=1e-6)
+    expected = torch.tensor([[[10., 3., 1., 1.], [10., 3., 2., 2.]],
+                             [[10., 1., 1., 1.], [10., 9., 8., 1.]]]).log()
+    torch.testing.assert_close(flows, expected)
+    mask = torch.tensor([[[True, True, False], [True, True, True]],
+                         [[True, True, False], [True, True, False]]])
+    rewards = catalog_rewards.gather(1, items - 1)
+    tokens = flows.diff(dim=-1).masked_fill(~mask, float("nan"))
+    exact, _ = subtrajectory_balance_loss(tokens, flows, rewards, candidate_token_mask=mask, reduction="sum")
+    torch.testing.assert_close(exact, torch.zeros(()))
+
+    tokens[0, 0, 1] += .5
+    weighted_sum, _ = subtrajectory_balance_loss(
+        tokens, flows, rewards, candidate_token_mask=mask, subtb_lambda=.5, reduction="sum",
+    )
+    # The short title's EOS occurs in one single-edge segment and one two-edge segment.
+    torch.testing.assert_close(weighted_sum, torch.tensor(.5**2 * (.5 + .5**2)))
+    per_context_mean, _ = subtrajectory_balance_loss(
+        tokens, flows, rewards, candidate_token_mask=mask, subtb_lambda=.5,
+    )
+    first_context_weight = 5 * .5 + 3 * .5**2 + .5**3
+    torch.testing.assert_close(per_context_mean, weighted_sum / first_context_weight / 2)
+
+
+@pytest.mark.parametrize("objective", ["tb", "subtb"])
+def test_joint_loss_backpropagates_both_objectives(text_model, objective):
     method = GFlowMethod(
-        GFlowConfig(sft_weight=1, gflow_weight=.3), candidate_sampler=None,
+        GFlowConfig(objective=objective, sft_weight=1, gflow_weight=.3, subtb_reduction="sum"),
+        candidate_sampler=None,
         sft_method=SFTMethod(SFTConfig(compute_train_metrics=False)),
-        tb_inputs=TextTrajectoryInputs(PopularityReward(np.array([1, 2, 7]))),
+        tb_inputs=TextTrajectoryInputs(PopularityReward(np.array([1, 2, 7])), sampler="policy"),
     )
     output = method.compute_loss(text_model, batch_for(text_model))
     components = output.extra["loss_components"]
@@ -239,6 +269,16 @@ def test_text_cli_sft_gflow_joint_and_eval(tmp_path):
             payload = torch.load(checkpoints[mode], weights_only=True)
             assert payload["trainer_state"]["optimizer_step"] == 1
             assert payload["method_name"] == mode
+    config["gflow"] = {
+        "objective": "subtb", "weight": .005, "subtb_reduction": "sum", "sampler": "policy",
+        "num_samples": 1, "include_target": False,
+    }
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    joint_subtb = tmp_path / "joint-subtb"
+    main([*common, "--mode", "joint", "--output", str(joint_subtb)])
+    assert (joint_subtb / "best.pt").exists()
+    assert "train/gflow/subtb_loss" in (joint_subtb / "training.jsonl").read_text(encoding="utf-8")
+    del config["gflow"]
     manifest["teacher_checkpoint"] = "fixture-sasrec.pt"
     manifest["rows"].reverse()
     artifact = tmp_path / "export-contexts" / "sasrec_manifest.json"
