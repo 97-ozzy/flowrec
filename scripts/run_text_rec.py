@@ -62,13 +62,14 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Train or evaluate textual next-item recommendation")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--mode", choices=["sft", "gflow", "joint", "eval", "export-contexts"], required=True)
+    parser.add_argument("--mode", choices=["prepare", "sft", "gflow", "joint", "eval", "export-contexts"], required=True)
     parser.add_argument("--checkpoint", type=Path, help="SFT weights for gflow, or any checkpoint for eval")
     parser.add_argument("--resume", type=Path, help="Continue the same mode from last.pt or epoch_N.pt")
     parser.add_argument("--split", choices=["train", "val", "test"], default="test")
     parser.add_argument("--device", default=None)
+    parser.add_argument("--require-prepared", action="store_true", help="Require a matching prepared data cache")
     args = parser.parse_args(argv)
-    if args.resume and (args.checkpoint or args.mode in {"eval", "export-contexts"}):
+    if args.resume and (args.checkpoint or args.mode not in {"sft", "gflow", "joint"}):
         parser.error("--resume is only for training and is mutually exclusive with --checkpoint")
     if args.resume and not (
         args.resume.name == "last.pt" or (
@@ -91,6 +92,8 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config_path = args.config.resolve()
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if args.mode == "prepare" and not config["data"].get("processed_cache_dir"):
+        raise ValueError("Set data.processed_cache_dir in the config before running --mode prepare")
     base = config_path.parent
     settings = config["model"]
     model_id = str(settings["pretrained"])
@@ -116,6 +119,7 @@ def main(argv=None):
         max_context_tokens=int(settings.get("max_context_tokens", 512)),
         max_title_tokens=int(settings.get("max_title_tokens", 96)),
         allowed_raw_item_ids=allowed_items,
+        require_prepared=args.require_prepared,
     )
     data, catalog = prepared.data, prepared.catalog
     counts, fingerprints = prepared.train_counts, prepared.split_fingerprints
@@ -141,6 +145,9 @@ def main(argv=None):
             if source := resolved["reward"].get(split):
                 resolved["reward"][split] = {name: resolve_path(source[name], base) for name in ("logits", "manifest")}
     write_json(out / "resolved_config.json", {"source": str(config_path), "mode": args.mode, **resolved})
+    if args.mode == "prepare":
+        logging.info("Prepared text data in %s", data_config.processed_cache_dir)
+        return
     if args.mode == "export-contexts":
         dataset = getattr(data, f"{args.split}_dataset")
         loader = data._eval_dataloader(dataset)
@@ -159,6 +166,7 @@ def main(argv=None):
         return
 
     checkpoint = args.checkpoint or args.resume
+    logging.info("Loading Qwen weights from %s", model_id)
     backbone = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, dtype=torch.float32)
     if settings.get("gradient_checkpointing", False):
         backbone.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})

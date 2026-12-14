@@ -369,7 +369,7 @@ class AmazonReviewDataModule:
             temporary_path.unlink(missing_ok=True)
         LOGGER.info("Saved processed Amazon data cache: %s", cache_path)
 
-    def setup(self, stage: str | None = None) -> None:
+    def setup(self, stage: str | None = None, *, require_processed_cache: bool = False) -> None:
         if self._is_setup:
             return
 
@@ -380,6 +380,10 @@ class AmazonReviewDataModule:
         self.prepare_data()
         if not self.cfg.rebuild_processed_cache and self._load_processed_cache():
             return
+        if require_processed_cache:
+            raise RuntimeError(
+                f"Prepared Amazon data cache is missing or unreadable: {self._processed_cache_path()}"
+            )
 
         if self.semantic_id_path is not None:
             self.semantic_ids, self.sid_len = load_semantic_ids(

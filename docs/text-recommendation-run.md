@@ -10,6 +10,10 @@
 
 Все три режима используют одинаковые данные и конфиг. Для каждого запуска сохраняются границы сплитов, хеши сплитов и текстового каталога, статистика исключённых названий и контрольные точки. При оценке и переходе из SFT в GFlowNet раннер сверяет модель, токенизатор, каталог и сплиты с checkpoint.
 
+## Подготовка полного датасета на CPU
+
+Для полного архива отзывов добавьте в YAML `data.processed_cache_dir: ../data/processed/movies-text`. В отдельной Slurm-задаче без GPU запустите раннер с `--mode prepare --device cpu --output experiments/movies-prepare` и тем же `--config`, который будет использоваться при обучении. Подготовка сохранит токенизированный каталог и готовые сплиты. Для GPU-задачи добавьте `--require-prepared`. При отсутствующем или несовместимом кеше запуск завершится до загрузки весов. [Запуск задач ВШЭ](https://hpc.hse.ru/instructions/run) · [HPC TaskMaster](https://hpc.hse.ru/instructions/taskmaster)
+
 ## Одна GPU cHARISMa
 
 Из окружения с PyTorch/CUDA и зависимостями из `requirements.txt` запускайте команду внутри Slurm. Пример для первого SFT-прогона из корня репозитория. Выберите очередь и проект по своему доступу. Для узла без BF16 укажите `training.amp_dtype: float16` в YAML. Конфиг использует полное дообучение Qwen и сохраняет состояние AdamW, поэтому память GPU и место для чекпойнтов стоит проверить на пилоте. Для автономного запуска задайте `model.pretrained` как путь к заранее подготовленному локальному snapshot. [Запуск задач ВШЭ](https://hpc.hse.ru/instructions/run) · [Запрос GPU](https://hpc.hse.ru/instructions/run-advanced) · [Python-окружения](https://hpc.hse.ru/instructions/python/anaconda)

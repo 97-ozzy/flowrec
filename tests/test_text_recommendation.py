@@ -218,7 +218,7 @@ def test_title_collisions_and_special_tokens():
     assert counts["invalid_title"] == 1
 
 
-def test_text_cli_sft_gflow_joint_and_eval(tmp_path):
+def test_text_cli_sft_gflow_joint_and_eval(tmp_path, monkeypatch):
     pretrained = tmp_path / "model"
     tiny_qwen(vocab_size=260).save_pretrained(pretrained)
     alphabet = ["<pad>", "<unk>", "<|im_end|>", "<prompt>", *sorted(ByteLevel.alphabet())]
@@ -237,7 +237,8 @@ def test_text_cli_sft_gflow_joint_and_eval(tmp_path):
     config = {
         "data": dict(reviews_path="reviews.jsonl", metadata_path="meta.jsonl", item_key="parent_asin",
                      split_strategy="global_time", global_val_timestamp=5, global_test_timestamp=7,
-                     batch_size=2, eval_batch_size=2, num_workers=0, pin_memory=False),
+                     batch_size=2, eval_batch_size=2, num_workers=0, pin_memory=False,
+                     processed_cache_dir="cache"),
         "model": {"pretrained": "model", "max_context_tokens": 256, "gradient_checkpointing": True},
         "training": {"max_epochs": 1, "max_steps": 1, "progress_bar": False, "max_eval_batches": 1},
         "evaluation": {"ks": [1, 2], "max_batches": 1, "score_chunk_size": 2, "distribution_batches": 1},
@@ -245,6 +246,21 @@ def test_text_cli_sft_gflow_joint_and_eval(tmp_path):
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     common = ["--config", str(config_path), "--device", "cpu"]
+    with pytest.raises(RuntimeError, match="Prepared text data is missing"):
+        main([*common, "--mode", "sft", "--output", str(tmp_path / "uncached"), "--require-prepared"])
+    with monkeypatch.context() as prepare_only:
+        def unexpected_model_load(*args, **kwargs):
+            pytest.fail("CPU data preparation must not load model weights")
+
+        prepare_only.setattr("scripts.run_text_rec.AutoModelForCausalLM.from_pretrained", unexpected_model_load)
+        main([*common, "--mode", "prepare", "--output", str(tmp_path / "prepared")])
+
+    def unexpected_metadata_load(*args, **kwargs):
+        pytest.fail("A required cache must be used without rereading metadata")
+
+    monkeypatch.setattr("flowrec.text_rec.load_metadata_frame", unexpected_metadata_load)
+    monkeypatch.setattr("flowrec.data.datamodule.load_interactions_frame", unexpected_metadata_load)
+    common += ["--require-prepared"]
     checkpoints: dict[str, Path] = {}
     for mode in ("sft", "gflow", "joint", "eval", "export-contexts"):
         output = tmp_path / mode
