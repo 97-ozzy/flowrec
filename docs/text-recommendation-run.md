@@ -2,6 +2,8 @@
 
 Один YAML задаёт датасет, Qwen, каталог, обучение и оценку для SFT, SFT → Trajectory Balance и совместного обучения. Базовая конфигурация использует Amazon Reviews’23 Movies and TV и train-популярность. [Конфиг](../configs/text_movies_tv.yaml) · [Исходные данные](https://amazon-reviews-2023.github.io/#basic-statistics)
 
+Для сборки из Python используйте `prepare_text_data` и `build_text_model` из `flowrec.text_rec`. Загрузчики данных, модель и метод обучения передаются в `Trainer` отдельно. Для оценки ранжирования метод можно обернуть в `TextExperimentMethod`. CLI использует те же функции подготовки данных и модели. [Пример SFT через Python API](../examples/qwen_sft_example.ipynb)
+
 ## Данные и пилот
 
 Укажите `data.reviews_path` и `data.metadata_path`. Пути в YAML разрешаются относительно каталога конфига. Поддерживаются входы Amazon, которые читает `AmazonReviewDataModule`, включая JSONL.GZ и Parquet. Для первого прогона возьмите небольшой воспроизводимый поднабор или укажите `data.catalog_allowlist` с одним `parent_asin` на строку. Убедитесь, что после фильтрации и k-core остались все три сплита. Для короткого прогона задайте `training.max_steps` и `evaluation.max_batches` в копии YAML. Для точного ранжирования на малом каталоге установите `evaluation.beam_width: null`. Для KL и JS установите `evaluation.distribution_batches` в число батчей с полным скорингом каталога.

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, replace
-from functools import partial
-import hashlib
+from dataclasses import asdict
 import json
 import logging
 from pathlib import Path
@@ -20,17 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from flowrec.data.datamodule import AmazonReviewDataConfig, AmazonReviewDataModule
-from flowrec.data.preprocessors import load_metadata_frame
-from flowrec.data.text_batches import TextBatchCollator
+from flowrec.data.datamodule import AmazonReviewDataConfig
 from flowrec.evaluation.text import TextEvalConfig, TextExperimentMethod, evaluate_text
 from flowrec.ft_methods.gflow.config import GFlowConfig
 from flowrec.ft_methods.gflow.method import GFlowMethod
 from flowrec.ft_methods.sft.config import SFTConfig
 from flowrec.ft_methods.sft.method import SFTMethod
-from flowrec.item_representation.text_catalog import TextCatalog, build_text_items, stable_digest
-from flowrec.models.text_causal import TextCausalRecModel
 from flowrec.rewards.text import PopularityReward, PrecomputedSASRecReward, reward_context_keys
+from flowrec.text_rec import build_text_model, prepare_text_data, read_text_checkpoint
 from flowrec.training.loggers import JsonlExperimentLogger, to_jsonable
 from flowrec.training.trainer import Trainer, TrainerConfig
 from flowrec.trajectories.text import TextTrajectoryInputs
@@ -43,55 +38,6 @@ def write_json(path: Path, value) -> None:
 
 def resolve_path(value: str | Path, base: Path) -> Path:
     return (base / value).resolve()
-
-
-def split_fingerprint(dataset) -> str:
-    digest = hashlib.sha256()
-    columns = ["raw_user_id", "target_position", "target_timestamp", "target_raw_item", "history_raw_items"]
-    for user, position, timestamp, target, history in dataset.examples[columns].itertuples(index=False, name=None):
-        key = [user, int(position), int(timestamp), target, list(history)]
-        digest.update(json.dumps(key, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
-    return digest.hexdigest()
-
-
-def prepare_data(config: dict, tokenizer, *, base: Path, eos_id: int, pad_id: int):
-    values = dict(config["data"])
-    allowlist_path = values.pop("catalog_allowlist", None)
-    for key in ("reviews_path", "metadata_path", "processed_cache_dir"):
-        if values.get(key):
-            values[key] = resolve_path(values[key], base)
-    data_cfg = AmazonReviewDataConfig(**values)
-    if (
-        data_cfg.metadata_path is None or data_cfg.semantic_id_path is not None
-        or data_cfg.train_example_layout != "prefix_target" or data_cfg.train_prefix_from_dense
-        or data_cfg.pad_item_id != 0
-    ):
-        raise ValueError("Text recommendations require metadata, prefix_target and item padding ID 0")
-    metadata = load_metadata_frame(data_cfg.metadata_path, item_key=data_cfg.metadata_item_key)
-    if allowlist_path:
-        allowed = set(resolve_path(allowlist_path, base).read_text(encoding="utf-8").splitlines())
-        metadata = metadata.loc[metadata["raw_item_id"].isin(allowed)]
-    items, title_stats = build_text_items(metadata.to_dict(orient="records"), tokenizer)
-    max_title_tokens = int(config["model"].get("max_title_tokens", 96))
-    if max_title_tokens < 1:
-        raise ValueError("max_title_tokens must be positive")
-    title_stats["overlong_title"] = sum(len(item.tokens) > max_title_tokens for item in items.values())
-    items = {raw: item for raw, item in items.items() if len(item.tokens) <= max_title_tokens}
-    del metadata
-    data = AmazonReviewDataModule(
-        replace(data_cfg, metadata_ids_only=True, include_raw_in_batch=True),
-        allowed_raw_item_ids=set(items),
-    )
-    data.setup()
-    datasets = {"train": data.train_dataset, "val": data.val_dataset, "test": data.test_dataset}
-    if any(len(dataset) == 0 for dataset in datasets.values()):
-        raise ValueError("Text filtering and splitting must leave train, validation and test examples")
-    catalog = TextCatalog(data.id2item, items, eos_id=eos_id)
-    data.prefix_collator_factory = partial(
-        TextBatchCollator, catalog=catalog, tokenizer=tokenizer, pad_id=pad_id,
-        max_context_tokens=int(config["model"].get("max_context_tokens", 512)),
-    )
-    return data, catalog, title_stats, {split: split_fingerprint(ds) for split, ds in datasets.items()}
 
 
 def build_reward(config, split, *, base, catalog, popularity, fingerprints):
@@ -110,13 +56,6 @@ def build_reward(config, split, *, base, catalog, popularity, fingerprints):
         catalog=catalog, popularity=popularity, temperature=float(reward.get("temperature", 1)),
         row_chunk_size=int(reward.get("row_chunk_size", 16)),
     ), "sasrec"
-
-
-def read_checkpoint(path: Path, model: TextCausalRecModel) -> dict:
-    payload = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
-    if payload.get("model_type") != model.model_type or payload.get("model_config") != model.config_dict():
-        raise ValueError("Checkpoint and current model, tokenizer, catalog or split disagree")
-    return payload
 
 
 def parse_args(argv=None):
@@ -160,24 +99,32 @@ def main(argv=None):
         model_id = str(local_model)
     revision = settings.get("revision")
     tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
-    eos_id = tokenizer.convert_tokens_to_ids(settings.get("eos_token", "<|im_end|>"))
-    pad_id = tokenizer.pad_token_id
-    if eos_id is None or eos_id == tokenizer.unk_token_id or eos_id not in tokenizer.all_special_ids or pad_id is None:
-        raise ValueError("Configure a known EOS token and tokenizer padding")
-    seed = int(config["data"].get("seed", 42))
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    data, catalog, title_stats, fingerprints = prepare_data(config, tokenizer, base=base, eos_id=eos_id, pad_id=pad_id)
-    counts = np.array([data.train_item_counts_by_raw_id.get(item, 0) for item in catalog.raw_ids[1:]])
-    if counts.sum() <= 0:
-        raise ValueError("Final catalog has no training interactions")
+    data_values = dict(config["data"])
+    allowlist_path = data_values.pop("catalog_allowlist", None)
+    allowed_items = None
+    if allowlist_path:
+        allowed_items = resolve_path(allowlist_path, base).read_text(encoding="utf-8").splitlines()
+    for key in ("reviews_path", "metadata_path", "processed_cache_dir"):
+        if data_values.get(key):
+            data_values[key] = resolve_path(data_values[key], base)
+    data_config = AmazonReviewDataConfig(**data_values)
+    random.seed(data_config.seed)
+    np.random.seed(data_config.seed)
+    torch.manual_seed(data_config.seed)
+    prepared = prepare_text_data(
+        data_config, tokenizer, eos_token=settings.get("eos_token", "<|im_end|>"),
+        max_context_tokens=int(settings.get("max_context_tokens", 512)),
+        max_title_tokens=int(settings.get("max_title_tokens", 96)),
+        allowed_raw_item_ids=allowed_items,
+    )
+    data, catalog = prepared.data, prepared.catalog
+    counts, fingerprints = prepared.train_counts, prepared.split_fingerprints
     out = args.output.resolve()
     if out.exists() and any(out.iterdir()):
         raise ValueError("Output directory must be empty")
     out.mkdir(parents=True, exist_ok=True)
     write_json(out / "data_summary.json", {
-        "title_filter": title_stats, "data": data.summary(),
+        "title_filter": prepared.title_stats, "data": data.summary(),
         "catalog_sha256": catalog.fingerprint, "splits_sha256": fingerprints,
     })
     write_json(out / "catalog.json", [
@@ -215,15 +162,9 @@ def main(argv=None):
     backbone = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, dtype=torch.float32)
     if settings.get("gradient_checkpointing", False):
         backbone.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    model = TextCausalRecModel(backbone, catalog, pad_id=pad_id, provenance={
-        "pretrained": model_id,
-        "revision": getattr(backbone.config, "_commit_hash", None) or revision,
-        "tokenizer_sha256": stable_digest([tokenizer.backend_tokenizer.to_str(), tokenizer.chat_template]),
-        "max_context_tokens": int(settings.get("max_context_tokens", 512)),
-        "splits_sha256": fingerprints,
-    })
+    model = build_text_model(backbone, prepared, pretrained=model_id, revision=revision)
     if checkpoint:
-        payload = read_checkpoint(checkpoint, model)
+        payload = read_text_checkpoint(checkpoint, model)
         if args.mode == "gflow" and not args.resume and payload.get("method_name") != "sft":
             raise ValueError("A new gflow stage requires an SFT checkpoint")
         if args.resume and payload.get("method_name") != args.mode:
@@ -285,7 +226,7 @@ def main(argv=None):
         if selected is None and args.resume:
             previous_best = args.resume.with_name("best.pt")
             if previous_best.is_file():
-                best_payload = read_checkpoint(previous_best, model)
+                best_payload = read_text_checkpoint(previous_best, model)
                 if best_payload["trainer_state"].get("best_metric") == result.state.best_metric:
                     selected = str(previous_best)
                 del best_payload
@@ -293,7 +234,7 @@ def main(argv=None):
         write_json(out / "training_summary.json", {**timing, "evaluation_checkpoint": selected})
         del trainer
         if selected:
-            model.load_state_dict(read_checkpoint(Path(selected), model)["model_state_dict"])
+            model.load_state_dict(read_text_checkpoint(Path(selected), model)["model_state_dict"])
     else:
         model.to(device)
 
